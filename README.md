@@ -53,7 +53,7 @@ student_management/
 
 1. Clone the repository and enter the project directory:
    ```bash
-   git clone https://github.com/<your-username>/<repo-name>.git
+   git clone https://github.com/Mustafa-Roshdy/Student_Management-flet.git
    cd <repo-name>
    ```
 2. Create and activate a virtual environment:
