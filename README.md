@@ -1,3 +1,4 @@
+
 # Student Management App
 
 this is a cross-platform student, course, attendance, and grade management application built with **Python** and **Flet**, featuring Excel (`.xlsx`) import/export via `openpyxl` and resilient local JSON persistence with `.bak` backups.
@@ -20,10 +21,10 @@ Add real captures under `docs/screenshots/` (or reference your existing assets) 
 
 | View | Preview |
 | --- | --- |
-| **App Icon** | `![Chalkboard Icon](assets/icon.png)` |
-| **Dashboard / Courses** | `<!-- TODO: Add docs/screenshots/courses.png -->` |
-| **Attendance & Picker** | `<!-- TODO: Add docs/screenshots/attendance.png -->` |
-| **Excel Export / Grades** | `<!-- TODO: Add docs/screenshots/grades.png -->` |
+| **App Icon** | <img width="1024" height="1024" alt="icon" src="https://github.com/user-attachments/assets/950fb038-2608-425a-9945-212f4c2776e4" /> |
+| **Dashboard / Courses** | <img width="1024" height="1024" alt="icon" src="https://github.com/user-attachments/assets/950fb038-2608-425a-9945-212f4c2776e4" /> |
+| **Attendance & Picker** | <img width="1080" height="2252" alt="Attendance" src="https://github.com/user-attachments/assets/fce4be56-3379-408d-b071-644d73d951eb" /> |
+| **Excel Export / Grades** | <img width="1611" height="253" alt="Grades" src="https://github.com/user-attachments/assets/fb1540bc-19ea-41e4-8ea8-4b8b84fbfcbc" /> |
 
 ---
 
