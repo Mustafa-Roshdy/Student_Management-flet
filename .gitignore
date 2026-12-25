@@ -1,0 +1,22 @@
+# Build artifacts & caches
+build/
+.flet/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+
+# Virtual environments & editors
+venv/
+.venv/
+.vscode/
+.idea/
+
+# Local runtime data & backups (keep sample data only if sanitized)
+*.json
+*.bak
+*.xlsx
+
+# OS files
+.DS_Store
+Thumbs.db
