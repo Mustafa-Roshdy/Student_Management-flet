@@ -1,0 +1,25 @@
+[project]
+name = "student-management"
+version = "0.1.0"
+description = "Student management with courses, attendance, grades and Excel export"
+requires-python = ">=3.12"
+dependencies = [
+    "flet<2,>=1.2",
+    "openpyxl>=3.1",
+]
+
+[dependency-groups]
+dev = ["flet[all]>=1.2,<2"]
+
+[tool.flet]
+org = "edu.roster"
+product = "Student Management"
+company = "Roster Studio"
+copyright = "Copyright (c) 2026"
+
+[tool.flet.app]
+path = "src"
+module = "student_manager"
+
+[tool.flet.splash]
+android = false
