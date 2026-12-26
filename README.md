@@ -1,7 +1,7 @@
 
 # Student Management App
 
-this is a cross-platform student, course, attendance, and grade management application built with **Python** and **Flet**, featuring Excel (`.xlsx`) import/export via `openpyxl` and resilient local JSON persistence with `.bak` backups.
+is a cross-platform student, course, attendance, and grade management application built with **Python** and **Flet**, featuring Excel (`.xlsx`) import/export via `openpyxl` and resilient local JSON persistence with `.bak` backups.
 
 ---
 
@@ -9,9 +9,13 @@ this is a cross-platform student, course, attendance, and grade management appli
 
 Designed for instructors, teaching assistants, and course coordinators, Chalkboard streamlines everyday classroom administration:
 
-- **Course & Roster Management:** Organize courses, student lists, and attendance statuses.
-- **Grades & Excel Workflows:** Import/export spreadsheets in `.xlsx` format using `openpyxl`.
-- **Resilient Local Storage:** Uses sqlite3 database, with a planned migration path to **PostgreSQL** for multi-user and high-concurrency deployments.
+* **Course & Roster Management:** Create courses, enroll/remove students, add custom student fields, lock courses against edits, and toggle whether new students can be added.
+* **Attendance & Grades:** Track daily sessions with Present/Absent and Online/Offline toggles (auto-linked), per-day max grades, live session summaries, quick filters (`All`, `Present`, `Absent`, `Online`, `Offline`), and debounced grade saving (`0.4s` + flush on blur or navigation).
+* **Undoable Bulk Actions:** Floating `SnackBar` notifications with live countdown progress bars, swipe-to-dismiss, and 10-second **Undo** support for bulk attendance, clearing days, and deletions.
+* **Customizable Import & Export:** Import/export `.csv` and `.xlsx` spreadsheets via `openpyxl` with a drag-and-drop column layout editor (mobile-friendly swap menus), color-coded Excel cells, multi-sheet course exports, and formula-injection protection.
+* **SQLite Storage & Automatic Backups:** Persists data locally in `school.db` with `PRAGMA foreign_keys = ON`, `ON DELETE CASCADE`, WAL mode on mobile/desktop, staging-safe `.tmp` → `.db` backups (rolling `startup` backup plus up to 10 per manual/restore label), one-time `school.json` migration, and persisted light/dark theme settings.
+* **Responsive Navigation & Theme Animation:** Adaptive `NavigationBar` on phones and `NavigationRail` on desktop, history-aware back navigation (including Android `on_confirm_pop`), search pagination (`Show more` + scroll-near-bottom), and a smooth veil-and-icon transition when switching between dark and light modes.
+
 
 ---
 
@@ -34,10 +38,12 @@ Add real captures under `docs/screenshots/` (or reference your existing assets) 
 student_management/
 ├── pyproject.toml
 ├── README.md
+├── .gitignore
 ├── assets/
 │   └── icon.png
 └── src/
-    └── student_manager.py
+    ├── student_manager.py   # Flet UI, navigation, dialogs, animations, and user flows
+    └── storage.py           # SQLite persistence, backups, CSV/XLSX import & export
 ```
 
 ---
@@ -124,17 +130,35 @@ Run on **macOS** with Xcode command-line tools installed:
 flet build macos
 ```
 
----
+## Git Hygiene (`.gitignore`)
+
+Before pushing changes, ensure build artifacts and local student databases are ignored:
+
+```gitignore
+build/
+.flet/
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+*.db
+*.db-wal
+*.db-shm
+backups/
+*.json
+*.bak
+*.xlsx
+```
 
 ## Performance: Python (Flet) vs. Native Apps
 
 Flet does not transpile Python into Dart; it pairs a Flutter rendering shell with an embedded Python runtime. For a student management and spreadsheet-export utility, responsiveness is generally strong, with clear trade-offs:
 
 | Dimension | Native App (e.g., Flutter/Dart or Kotlin/Swift) | Chalkboard (Flet + Embedded Python) | Practical Impact for Chalkboard |
-| --- | --- | --- | --- |
+| :--- | :--- | :--- | :--- |
 | **Cold Start / Launch** | Very fast | Slower | Initializing the Python runtime and imports adds startup latency. |
 | **Package / Binary Size** | Smaller | Larger | Bundles Python runtime, standard library, and `openpyxl`. |
 | **Memory (RAM) Footprint** | Lower | Higher | Both UI shell and Python heap reside in memory. |
-| **UI Scrolling & Animations** | Native | Near-native for standard UIs | Flutter renders frames; bottlenecks come from excessive UI state updates. |
-| **Heavy CPU / File I/O** | Fast | Mixed | Large `.xlsx` parsing/writing in `openpyxl` can hitch if run on the UI path. |
-| **Multi-User / Scale** | Backend-dependent | Backend-dependent | JSON + `.bak` fits local/single-user use; PostgreSQL + an API is the right scaling move. |
+| **UI Scrolling & Animations** | Native | Near-native for standard UIs | Flutter renders frames; `AnimatedSwitcher`, veil fades, and scroll-position reuse keep transitions smooth. |
+| **Heavy CPU / File I/O** | Fast | Mixed | XLSX parsing/export runs off the UI thread via `asyncio.to_thread`, and diff-based SQLite writes + `upsert_mark` avoid full-table wipes. |
+| **Local Persistence** | Native SQLite | Python `sqlite3` | Reliable single-user storage with foreign keys, WAL mode, and atomic schema rebuilds. |
