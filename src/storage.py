@@ -10,9 +10,8 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-FOLDER = Path(__file__).parent
-if not (FOLDER / "school.db").exists() and os.getenv("FLET_APP_STORAGE_DATA"):
-    FOLDER = Path(os.environ["FLET_APP_STORAGE_DATA"])
+APP = Path(__file__).parent
+FOLDER = Path(os.getenv("FLET_APP_STORAGE_DATA") or APP)  # writable on phones
 DB = FOLDER / "school.db"
 BACKUPS = FOLDER / "backups"
 BASE = ["name", "id", "phone", "city", "faculty"]
@@ -27,25 +26,46 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS students(id TEXT PRIMARY KEY, data TEXT);
 CREATE TABLE IF NOT EXISTS courses(id TEXT PRIMARY KEY, name TEXT, description TEXT,
   locked INTEGER, no_add INTEGER, max_grade REAL);
-CREATE TABLE IF NOT EXISTS enrollments(course TEXT, student TEXT, at TEXT,
+CREATE TABLE IF NOT EXISTS enrollments(
+  course TEXT REFERENCES courses(id) ON DELETE CASCADE,
+  student TEXT REFERENCES students(id) ON DELETE CASCADE, at TEXT,
   PRIMARY KEY(course, student));
-CREATE TABLE IF NOT EXISTS days(id TEXT PRIMARY KEY, course TEXT, name TEXT, date TEXT);
-CREATE TABLE IF NOT EXISTS marks(day TEXT, student TEXT, present INTEGER, online INTEGER,
-  grade REAL, PRIMARY KEY(day, student));
+CREATE TABLE IF NOT EXISTS days(id TEXT PRIMARY KEY,
+  course TEXT REFERENCES courses(id) ON DELETE CASCADE, name TEXT, date TEXT);
+CREATE TABLE IF NOT EXISTS marks(
+  day TEXT REFERENCES days(id) ON DELETE CASCADE,
+  student TEXT REFERENCES students(id) ON DELETE CASCADE,
+  present INTEGER, online INTEGER, grade REAL, PRIMARY KEY(day, student));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+PRAGMA user_version = 1;
 """
+# table: (key columns, value columns), parents first
+TABLES = {"students": (("id",), ("data",)),
+          "courses": (("id",), ("name", "description", "locked", "no_add", "max_grade")),
+          "enrollments": (("course", "student"), ("at",)),
+          "days": (("id",), ("course", "name", "date")),
+          "marks": (("day", "student"), ("present", "online", "grade")),
+          "settings": (("key",), ("value",))}
 
 
-def connect(path: Path = DB):
-    con = sqlite3.connect(path)
-    con.executescript(SCHEMA)
+def connect(path: Path | None = None):
+    target = path or DB
+    target.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(target)
+    con.execute("PRAGMA foreign_keys = ON")
+    if target == DB:
+        con.execute("PRAGMA journal_mode = WAL")
     return closing(con)
 
 
 def read(path: Path) -> dict:
-    db = {"students": {}, "courses": {}, "columns": [dict(c) for c in DEFAULT_COLUMNS]}
+    db = {"students": {}, "courses": {},
+          "settings": {"theme": "dark", "columns": [dict(c) for c in DEFAULT_COLUMNS]}}
     with connect(path) as con:
-        for sid, data in con.execute("SELECT * FROM students ORDER BY rowid"):
+        have = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+        if "students" not in have:
+            return db
+        for sid, data in con.execute("SELECT id, data FROM students ORDER BY rowid"):
             db["students"][sid] = json.loads(data)
         for cid, name, about, locked, no_add, top in con.execute(
                 "SELECT * FROM courses ORDER BY rowid"):
@@ -53,55 +73,138 @@ def read(path: Path) -> dict:
                                   "no_add": bool(no_add), "max_grade": top,
                                   "students": {}, "days": {}}
         for cid, sid, at in con.execute("SELECT * FROM enrollments ORDER BY rowid"):
-            db["courses"][cid]["students"][sid] = at
+            if cid in db["courses"] and sid in db["students"]:
+                db["courses"][cid]["students"][sid] = at
         owner = {}
         for day, cid, name, when in con.execute("SELECT * FROM days"):
-            owner[day] = db["courses"][cid]["days"][day] = {
-                "name": name, "date": when, "marks": {}}
+            if cid in db["courses"]:
+                owner[day] = db["courses"][cid]["days"][day] = {
+                    "name": name, "date": when, "marks": {}}
         for day, sid, present, online, grade in con.execute("SELECT * FROM marks"):
-            owner[day]["marks"][sid] = {"present": bool(present), "online": bool(online),
-                                        "grade": grade}
-        row = con.execute("SELECT value FROM settings WHERE key='columns'").fetchone()
-        if row:
-            db["columns"] = json.loads(row[0])
+            if day in owner and sid in db["students"]:
+                owner[day]["marks"][sid] = {"present": bool(present),
+                                            "online": bool(online), "grade": grade}
+        for key, value in con.execute("SELECT key, value FROM settings"):
+            db["settings"][key] = json.loads(value)
     return db
 
 
-def save(db: dict):
-    """Write everything in one transaction: all of it is saved, or none of it."""
+def mark_row(mark: dict) -> tuple:
+    return (int(bool(mark.get("present"))), int(bool(mark.get("online"))), mark.get("grade"))
+
+
+def rows(db: dict) -> dict:
+    """The in-memory data as {table: {key: values}}."""
+    out = {table: {} for table in TABLES}
+    for sid, info in db["students"].items():
+        out["students"][(sid,)] = (json.dumps(info, ensure_ascii=False),)
+    for cid, c in db["courses"].items():
+        out["courses"][(cid,)] = (c["name"], c["description"], int(c["locked"]),
+                                  int(c["no_add"]), c["max_grade"])
+        for sid, at in c["students"].items():
+            if sid in db["students"]:
+                out["enrollments"][(cid, sid)] = (at,)
+        for did, day in c["days"].items():
+            out["days"][(did,)] = (cid, day["name"], day["date"])
+            for sid, mark in day["marks"].items():
+                if sid in db["students"]:
+                    out["marks"][(did, sid)] = mark_row(mark)
+    for key, value in db["settings"].items():
+        out["settings"][(key,)] = (json.dumps(value, ensure_ascii=False),)
+    return out
+
+
+def upsert(con, table: str, key: tuple, values: tuple):
+    keys, fields = TABLES[table]
+    names = keys + fields
+    con.execute(
+        f"INSERT INTO {table}({','.join(names)}) VALUES({','.join('?' * len(names))}) "
+        f"ON CONFLICT({','.join(keys)}) DO UPDATE SET "
+        + ",".join(f"{f}=excluded.{f}" for f in fields), key + values)
+
+
+def upsert_mark(day: str, sid: str, mark: dict):
+    """One-row write for attendance and grade changes."""
     with connect() as con, con:
-        for table in ("students", "courses", "enrollments", "days", "marks", "settings"):
-            con.execute(f"DELETE FROM {table}")
-        con.executemany("INSERT INTO students VALUES(?,?)", [
-            (k, json.dumps(v, ensure_ascii=False)) for k, v in db["students"].items()])
-        for cid, c in db["courses"].items():
-            con.execute("INSERT INTO courses VALUES(?,?,?,?,?,?)", (
-                cid, c["name"], c["description"], c["locked"], c["no_add"], c["max_grade"]))
-            con.executemany("INSERT INTO enrollments VALUES(?,?,?)",
-                            [(cid, s, at) for s, at in c["students"].items()])
-            for did, day in c["days"].items():
-                con.execute("INSERT INTO days VALUES(?,?,?,?)",
-                            (did, cid, day["name"], day["date"]))
-                con.executemany("INSERT INTO marks VALUES(?,?,?,?,?)", [
-                    (did, s, m.get("present", False), m.get("online", False), m.get("grade"))
-                    for s, m in day["marks"].items()])
-        con.execute("INSERT INTO settings VALUES('columns',?)",
-                    (json.dumps(db["columns"], ensure_ascii=False),))
+        upsert(con, "marks", (day, sid), mark_row(mark))
+    if DB in _saved:
+        _saved[DB]["marks"][(day, sid)] = mark_row(mark)
+
+
+_saved: dict = {}  # database path -> the rows last written there
+
+
+def write(con, wanted: dict, known: dict | None = None):
+    """Apply only the differences. The caller owns the transaction."""
+    for table, (keys, fields) in TABLES.items():
+        old = known[table] if known else {r[:len(keys)]: r[len(keys):] for r in con.execute(
+            f"SELECT {','.join(keys + fields)} FROM {table}")}
+        where = " AND ".join(f"{k}=?" for k in keys)
+        con.executemany(f"DELETE FROM {table} WHERE {where}",
+                        [k for k in old if k not in wanted[table]])
+        for key, values in wanted[table].items():
+            if old.get(key) != values:
+                upsert(con, table, key, values)
+
+
+def save(db: dict):
+    wanted = rows(db)
+    with connect() as con, con:
+        write(con, wanted, _saved.get(DB))
+    _saved[DB] = wanted  # only after the transaction succeeded
+
+
+def create_schema(db: dict):
+    """Create tables. Rebuild an older database in a single transaction."""
+    wanted = rows(db)  # fails here, before any change, if db is incomplete
+    with connect() as con:
+        version = con.execute("PRAGMA user_version").fetchone()[0]
+        if version >= 1:
+            return
+        con.isolation_level = None  # manage the transaction by hand
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            for table in reversed(list(TABLES)):
+                con.execute(f"DROP TABLE IF EXISTS {table}")
+            for statement in SCHEMA.split(";"):
+                if statement.strip():
+                    con.execute(statement)
+            write(con, wanted)
+            con.execute("COMMIT")
+        except BaseException:
+            con.execute("ROLLBACK")
+            raise
 
 
 def backup(label: str = "manual"):
     if not DB.exists():
         return
     BACKUPS.mkdir(exist_ok=True)
-    target = BACKUPS / f"{datetime.now():%Y-%m-%d_%H-%M-%S-%f}_{label}.db"
-    with connect() as source, closing(sqlite3.connect(target)) as copy:
+    auto = label == "startup"
+    name = "startup" if auto else f"{datetime.now():%Y-%m-%d_%H-%M-%S-%f}_{label}"
+    temp = BACKUPS / f"{name}.tmp"
+    with connect() as source, closing(sqlite3.connect(temp)) as copy:
         source.backup(copy)
-    for old in sorted(BACKUPS.glob(f"*_{label}.db"))[:-10]:  # keep 10 of each kind
-        old.unlink()
+    temp.replace(BACKUPS / f"{name}.db")  # the old copy survives a failed backup
+    if not auto:
+        for old in sorted(BACKUPS.glob(f"*_{label}.db"))[:-10]:  # keep 10 of each kind
+            old.unlink()
 
 
 def list_backups() -> list[Path]:
     return sorted(BACKUPS.glob("*.db"), reverse=True)
+
+
+def backup_label(path: Path) -> str:
+    if path.stem == "startup" and path.exists():
+        when = datetime.fromtimestamp(path.stat().st_mtime)
+        return f"Automatic backup, updated {when:%b} {when.day}, {when.year} at {when:%H:%M}"
+    try:
+        when = datetime.strptime(path.stem[:26], "%Y-%m-%d_%H-%M-%S-%f")
+    except ValueError:
+        return path.stem
+    return (f"{when:%b} {when.day}, {when.year} at {when.hour % 12 or 12}:{when:%M %p}"
+            f" ({path.stem[27:]})")
 
 
 def restore(db: dict, path: Path):
@@ -113,12 +216,20 @@ def restore(db: dict, path: Path):
 
 
 def load() -> dict:
+    _saved.clear()
+    local = APP / "school.db"
+    if not DB.exists() and local.exists() and local != DB:
+        FOLDER.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(local)) as source, closing(sqlite3.connect(DB)) as copy:
+            source.backup(copy)
     if DB.exists():
         backup("startup")
-        return read(DB)
+        db = read(DB)
+        create_schema(db)
+        return db
     db = read(DB)
-    old = FOLDER / "school.json"
-    if old.exists():  # one-time import; the JSON file is left untouched
+    old = next((f / "school.json" for f in (FOLDER, APP) if (f / "school.json").exists()), None)
+    if old:  # one-time import; the JSON file is left untouched
         data = json.loads(old.read_text(encoding="utf-8"))
         db["students"] = data["students"]
         for cid, c in data["courses"].items():
@@ -127,8 +238,8 @@ def load() -> dict:
                 if "marks" not in day:
                     day = {"name": key, "date": key, "marks": day}
                 days[uuid.uuid4().hex] = day
-            db["courses"][cid] = {**c, "days": days, "max_grade": 10}
-        save(db)
+            db["courses"][cid] = {**c, "days": days, "max_grade": c.get("max_grade", 10)}
+    create_schema(db)
     return db
 
 
@@ -174,9 +285,9 @@ def read_table(path: str, columns: list[dict]) -> list[dict[str, str]]:
 
 
 def merge_rows(db: dict, rows: list[dict[str, str]]):
-    """Returns (added ids, updated ids, skipped descriptions)."""
+    """Returns (added ids, updated ids, unchanged ids, skipped descriptions)."""
     students = db["students"]
-    added, updated, skipped = [], [], []
+    added, updated, unchanged, skipped = [], [], [], []
     for number, row in enumerate(rows, start=2):
         name, code = row.get("name", ""), row.get("id", "")
         if not name:
@@ -191,14 +302,23 @@ def merge_rows(db: dict, rows: list[dict[str, str]]):
         if key and is_locked(db, key):
             skipped.append(f"Row {number}: {name} is in a locked course")
         elif key:
-            students[key].update(row)
-            if key not in added:
-                updated.append(key)
+            # never replace an existing ID or change the casing of a name
+            changes = {k: v for k, v in row.items()
+                       if not (k in ("name", "id") and students[key].get(k))
+                       and students[key].get(k) != v}
+            students[key].update(changes)
+            if key not in added + updated:
+                if changes:
+                    updated.append(key)
+                    if key in unchanged:
+                        unchanged.remove(key)
+                elif key not in unchanged:
+                    unchanged.append(key)
         else:
             key = uuid.uuid4().hex
             students[key] = dict(row)
             added.append(key)
-    return added, updated, skipped
+    return added, updated, unchanged, skipped
 
 
 def make_table(db: dict, ids: list[str], course_ids: list[str]):
@@ -207,9 +327,9 @@ def make_table(db: dict, ids: list[str], course_ids: list[str]):
     single = len(course_ids) == 1
     days = [(cid, day) for cid in course_ids for day in sorted(
         courses[cid]["days"].values(), key=lambda d: (d["date"], d["name"]))]
-    used = {c["source"] for c in db["columns"]}
+    used = {c["source"] for c in db["settings"]["columns"]}
     columns = []  # (title, kind, data)
-    for col in db["columns"]:
+    for col in db["settings"]["columns"]:
         source = col["source"]
         if source == "extra":
             extra = dict.fromkeys(k for i in ids for k in students[i]
@@ -262,7 +382,7 @@ def make_table(db: dict, ids: list[str], course_ids: list[str]):
 
 
 def export_bytes(db: dict, kind: str, ids: list[str], course_ids: list[str]) -> bytes:
-    if not db["columns"]:
+    if not db["settings"]["columns"]:
         raise ValueError("Add at least one export column in Settings.")
     if kind == "csv":  # CSV cannot store colours: absent is just 0
         text = io.StringIO()
