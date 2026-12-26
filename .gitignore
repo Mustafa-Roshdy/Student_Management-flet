@@ -13,6 +13,7 @@ venv/
 .idea/
 
 # Local runtime data & backups (keep sample data only if sanitized)
+backups/
 *.json
 *.bak
 *.xlsx
@@ -20,3 +21,4 @@ venv/
 # OS files
 .DS_Store
 Thumbs.db
+school.db
